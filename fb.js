@@ -1,5 +1,5 @@
 /* Demandes de travaux – Eurexpo · couche Firebase (projet partagé avec l'appli Équipe)
- * Données : Firestore. Le script Google (Code.gs) ne sert plus qu'aux e-mails et aux pièces jointes (Drive).
+ * Données : Firestore ; pièces jointes : Firebase Storage ; e-mails : fonction Firebase « equipe-api » (plus de script Google depuis déc. 2026).
  *  - Demandes/{cle}            la fiche (la clé secrète du lien de suivi sert d'identifiant)
  *  - Demandes/{cle}/Suivi/{id} les échanges et changements de statut
  *  - DemandesInt/{cle}         la note interne du Bâtiment
@@ -17,7 +17,7 @@ const AC_SITE = '6Le3lBguAAAAAGb774RgCJp5Gd_jfG38Tks9out3';
 const AC = await Promise.race([import(`https://www.gstatic.com/firebasejs/${V}/firebase-app-check.js`), new Promise(r => setTimeout(() => r(null), 4000))]).catch(() => null);
 let acInst = null;
 function appCheck(app) { if (!AC) return; try { acInst = AC.initializeAppCheck(app, { provider: new AC.ReCaptchaEnterpriseProvider(AC_SITE), isTokenAutoRefreshEnabled: true }); } catch (e) { console.warn('App Check :', e); } }
-// Jeton App Check transmis au script Google (e-mails) : il le renvoie à Firestore quand il relit les données
+// Jeton App Check transmis à la fonction Firebase equipe-api (e-mails)
 async function acJeton() {
   if (!acInst) return '';
   try { const r = await Promise.race([AC.getToken(acInst, false), new Promise(ok => setTimeout(() => ok(null), 4000))]); return (r && r.token) || ''; } catch (e) { return ''; }
@@ -85,13 +85,14 @@ const dRef = cle => F.doc(db, 'Demandes', cle);
 const sRef = (cle, sid) => F.doc(db, 'Demandes', cle, 'Suivi', sid);
 const appUrl = () => location.href.split('#')[0];
 
-// Appel au script Google (e-mails, pièces jointes)
-async function script(action, p) {
-  if (!CFG.apiUrl) throw new Error('Adresse du script Google non renseignée');
-  const r = await fetch(CFG.apiUrl, { method: 'POST', body: JSON.stringify(Object.assign({ action, appUrl: appUrl(), appCheck: await acJeton() }, p)) });
-  if (!r.ok) throw new Error('Serveur Google injoignable (' + r.status + ')');
-  const j = await r.json();
-  if (!j.ok) throw new Error(j.error || 'Erreur du serveur Google');
+// Fonction Firebase equipe-api (e-mails) : jeton de connexion + App Check
+async function mailFn(action, p) {
+  if (!CFG.fnUrl) throw new Error('Adresse de la fonction equipe-api non renseignée');
+  const h = { 'Content-Type': 'application/json', Authorization: 'Bearer ' + await jeton() };
+  const ac = await acJeton(); if (ac) h['X-Firebase-AppCheck'] = ac;
+  const r = await fetch(CFG.fnUrl, { method: 'POST', headers: h, body: JSON.stringify(Object.assign({ action, appUrl: appUrl() }, p)) });
+  const j = await r.json().catch(() => ({ ok: false, error: 'Réponse illisible (' + r.status + ')' }));
+  if (!j.ok) throw new Error(j.error || ('Erreur ' + r.status));
   return j.data;
 }
 const quiet = p => p.catch(e => { console.warn(e); return null; });
@@ -185,7 +186,7 @@ export async function create(item, files) {
     try { await upload({ cle, files }, o.demandeur); }
     catch (e) { warn = 'Demande enregistrée, mais les pièces jointes n\'ont pas pu être envoyées (' + e.message + '). Ajoutez-les depuis la page de suivi.'; }
   }
-  await quiet(jeton().then(idToken => script('fbNouvelle', { cle, idToken })));
+  await quiet(mailFn('dt-nouvelle', { cle }));
   return { id, numero, cle, warn };
 }
 
@@ -236,8 +237,7 @@ export async function getBat(id) {
 }
 
 async function mailBat(cle, sid) {
-  const idToken = await auth.currentUser.getIdToken();
-  return script('fbMail', { idToken, cle, sid });
+  return mailFn('dt-mail', { cle, sid });
 }
 
 export async function update(id, item, message, prevenir) {
@@ -282,7 +282,7 @@ export async function comment(p) {
   if (bat) journal('message', d.numero, texte.slice(0, 80));
   let warn = '';
   try {
-    if (!bat) await script('fbMsgDem', { cle, sid, idToken: await jeton() });
+    if (!bat) await mailFn('dt-message', { cle, sid });
     else if (o.public === 'oui' && p.prevenir && d.email) await mailBat(cle, sid);
   } catch (e) { warn = 'Message enregistré, e-mail non envoyé : ' + e.message; }
   return Object.assign(o, { warn });
@@ -386,45 +386,3 @@ export async function remove(id) {
   return { id };
 }
 
-/* ---------- Reprise des demandes du Google Sheet (responsable, avec le code Bâtiment de l'ancienne version) ----------
- * Peut être relancée : le Sheet fait foi pour les demandes qu'il contient. */
-export async function reprise(progress = () => {}) {
-  needBat();
-  if (meRole !== 'Responsable') throw new Error('Réservé aux responsables');
-  progress('Lecture du Google Sheet…');
-  const all = await script('fbExport', { idToken: await jeton() });
-  const max = {};
-  let b = F.writeBatch(db), n = 0, nbS = 0;
-  const flush = async () => { if (n) { await wrap(b.commit()); b = F.writeBatch(db); n = 0; } };
-  for (const r of all) {
-    const d = r.demande;
-    if (!d || !/^[0-9a-f]{32}$/.test(String(d.cle || ''))) continue;
-    const m = String(d.numero || '').match(/^DT-(\d{4})-(\d+)$/);
-    const o = {};
-    Object.keys(d).forEach(k => { if (k && !['noteInterne', 'fichiers', 'nbFichiers', '_row'].includes(k)) o[k] = d[k] === null || d[k] === undefined ? '' : String(d[k]); });
-    o.fichiers = JSON.stringify(Array.isArray(d.fichiers) ? d.fichiers : parse(d.fichiers));
-    o.seq = m ? Number(m[2]) : 0; o.annee = m ? m[1] : '';
-    o.compte = domaineOk(d.email) ? String(d.email).trim().toLowerCase() : '';
-    if (m) max[m[1]] = Math.max(max[m[1]] || 0, o.seq);
-    b.set(dRef(d.cle), o); n++;
-    b.set(F.doc(db, 'DemandesInt', d.cle), { noteInterne: String(d.noteInterne || ''), majLe: o.majLe || '', majPar: o.majPar || '' }); n++;
-    for (const s of (r.suivi || [])) {
-      if (!s.id) continue;
-      b.set(sRef(d.cle, String(s.id)), { id: String(s.id), demandeId: String(s.demandeId || d.id), date: String(s.date || ''), auteur: String(s.auteur || '?'),
-        type: String(s.type || ''), texte: String(s.texte || '—'), public: s.public === 'non' ? 'non' : 'oui' });
-      n++; nbS++;
-      if (n >= 400) await flush();
-    }
-    if (n >= 400) await flush();
-    progress(`Copie dans Firebase…`);
-  }
-  await flush();
-  for (const an of Object.keys(max)) {
-    const cref = F.doc(db, 'Compteurs', 'dt-' + an);
-    const c = await wrap(F.getDoc(cref));
-    const cur = c.exists() ? Number(c.data().n) || 0 : 0;
-    if (max[an] > cur) await wrap(F.setDoc(cref, { n: max[an] }));
-  }
-  journal('reprise', '', all.length + ' demandes, ' + nbS + ' échanges');
-  return { demandes: all.length, suivi: nbS };
-}

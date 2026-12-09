@@ -192,8 +192,8 @@ select.sel{border:1px solid var(--line);border-radius:8px;padding:8px 10px;backg
 <script>
 /* ======================= RÉGLAGES ======================= */
 const CONFIG = {
-  // Colle ici l'URL /exec de l'Application Web Apps Script. Vide = mode démo (données fictives dans ce navigateur, code Bâtiment : demo)
-  apiUrl: 'https://script.google.com/macros/s/AKfycbw7DpxVxpeE0VHa1Vi2dZ4Pg0BvIYKr67Ty4Ucx2SboRD0k-rlxSZwigtzyclStUdO1/exec',
+  // Fonction Firebase des e-mails (functions/equipe-api du dépôt equipe) ; plus de script Google depuis déc. 2026
+  fnUrl: 'https://europe-west9-equipe-batiment.cloudfunctions.net/equipe-api',
   services: ['Bâtiment','Coordination','F&B','Access','Commercial','Communication','Direction','Exploitation','Informatique','RH','Sécurité','Technique'],
   lieux: ['Hall 1','Hall 2','Hall 3','Hall 4','Hall 5','Hall 6','Centre de congrès','Bureaux administratifs','Parvis','Parkings','Locaux techniques'],
   // Projet Firebase partagé avec l'appli Équipe (mêmes comptes pour l'espace Bâtiment). Vide = mode démo.
@@ -207,10 +207,10 @@ const CONFIG = {
   },
   // Adresses autorisées pour les demandeurs (à garder identiques à la fonction dtDomaine des règles Firebase)
   domaines: ['gl-events.com'],
-  // Bouton « Reprendre le Google Sheet » pour les responsables (pendant la transition)
-  reprise: true
+  // Reprise du Google Sheet : terminée (bouton retiré en déc. 2026)
+  reprise: false
 };
-const FB_VER = '9'; // à augmenter à chaque modification de fb.js
+const FB_VER = '10'; // à augmenter à chaque modification de fb.js
 
 /* ======================= STRUCTURE DE LA FICHE ======================= */
 // Reprend les lignes du « Formulaire de demande travaux V2 »
@@ -793,18 +793,6 @@ async function doLoginDemo(btn){
 }
 async function logout(){ if(DEMO){ LS.del('dt_code'); return go('#/'); } await FB.logout(); go('#/'); }
 
-/* Reprise des demandes du Google Sheet (responsables, pendant la transition) */
-function vReprise(){
-  modal(`<h3>Reprendre les demandes du Google Sheet</h3>
-    <p class="hint">Copie dans Firebase toutes les demandes de l’ancienne version (fiches, échanges, notes internes, liens vers les pièces jointes). Le Google Sheet n’est pas modifié. On peut relancer la reprise : les demandes du Sheet sont alors mises à jour.</p>
-    <p class="hint" id="rpProg"></p>`,
-    async ov=>{
-      const r=await FB.reprise(m=>{const e=$('#rpProg');if(e)e.textContent=m});
-      ov.remove(); toast(`✓ ${r.demandes} demandes et ${r.suivi} échanges repris`); LISTE=[]; vBatListe();
-    });
-  const ok=document.querySelector('.ov [data-ok]'); ok.textContent='Reprendre';
-}
-
 let LISTE=[], FILTRE=LS.get('dt_filtre','actives'), RECH='';
 async function vBatListe(){
   if(!isBat()) return vLogin('bat');
@@ -826,7 +814,7 @@ function drawListe(){
       <input class="search" placeholder="🔍 Rechercher (n°, projet, demandeur, lieu…)" value="${esc(RECH)}" oninput="RECH=this.value;drawListe();this.focus();this.setSelectionRange(this.value.length,this.value.length)">
       <button class="btn" onclick="vBatListe()" title="Actualiser">↻</button>
       <a class="btn" href="#/nouvelle">＋ Saisir une demande</a>
-      ${!DEMO&&CONFIG.reprise&&BAT.role==='Responsable'?'<button class="btn" onclick="vReprise()" title="Copier les demandes de l’ancienne version">⇪ Reprendre le Google Sheet</button>':''}
+      
       <button class="btn" onclick="logout()" title="Se déconnecter">⎋ ${esc(batNom())}</button></div>
     <div class="chips">${filt.map(([k,l])=>{const n=cnt(k);return (n||k==='actives'||k==='toutes'||k===FILTRE)?`<button class="${k===FILTRE?'on':''}" onclick="FILTRE='${k.replace(/'/g,"\\'")}';LS.set('dt_filtre',FILTRE);drawListe()">${esc(l)}<b>${n}</b></button>`:''}).join('')}</div>
     <div class="dl">${L.length?L.map(d=>{
